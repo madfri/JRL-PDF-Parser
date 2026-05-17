@@ -12,6 +12,8 @@ dependencies = [
     "fpdf2>=2.7.0",
     "Pillow>=10.0.0",
     "kaleido==0.2.1",
+    "google-genai>=2.0",
+    "google-genai>=2.3.0",
 ]
 
 [project.optional-dependencies]

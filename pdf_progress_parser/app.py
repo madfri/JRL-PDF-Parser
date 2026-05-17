@@ -10,6 +10,7 @@ import plotly.graph_objects as go
 from parser import parse_pdf, ProgressReport
 from s_curve import generate_s_curve, generate_station_progress_chart
 from exporters import export_to_pdf, export_to_docx
+import llm_chat
 
 st.set_page_config(
     page_title="PDF Progress Report Parser",
@@ -101,8 +102,14 @@ if uploaded_file is not None:
 
     info = report.info
 
+    # Reset chat history when a new report is uploaded
+    report_key = f"{info.contract_no}_{info.report_month}_{info.report_year}"
+    if st.session_state.get("last_report_key") != report_key:
+        st.session_state.chat_history = []
+        st.session_state.last_report_key = report_key
+
     # Tabs
-    tabs = st.tabs(["📋 Summary", "📈 S-Curve & Charts", "📅 Milestones", "📝 Overview Text", "⬇️ Download"])
+    tabs = st.tabs(["📋 Summary", "📈 S-Curve & Charts", "📅 Milestones", "📝 Overview Text", "💬 Ask AI", "⬇️ Download"])
 
     # ---------- TAB 1: Summary ----------
     with tabs[0]:
@@ -210,8 +217,92 @@ if uploaded_file is not None:
             else:
                 st.info("No planned activities extracted.")
 
-    # ---------- TAB 5: Download ----------
+    # ---------- TAB 5: Ask AI ----------
     with tabs[4]:
+        st.subheader("💬 Ask AI about this Report")
+
+        # Graceful degradation: if the user hits a quota limit, disable chat
+        # but keep the rest of the app fully functional.
+        llm_disabled = st.session_state.get("llm_disabled", False)
+        llm_disable_reason = st.session_state.get("llm_disable_reason", "")
+
+        if not llm_chat.is_configured():
+            st.warning(
+                "No LLM API key configured. To enable AI chat:\n\n"
+                "1. Get a **free** API key from [Google AI Studio](https://aistudio.google.com/app/apikey) "
+                "or [Groq](https://console.groq.com/keys)\n"
+                "2. Add it to `.streamlit/secrets.toml` locally, or\n"
+                "3. Paste it in **Settings → Secrets** on Streamlit Cloud\n\n"
+                "```toml\n[llm]\ngoogle_api_key = \"YOUR_KEY_HERE\"\n"
+                "groq_api_key = \"YOUR_KEY_HERE\"\n```"
+            )
+        elif llm_disabled:
+            st.error(f"⚠️ {llm_disable_reason}")
+            st.info(
+                "The chat has been disabled because the LLM provider quota was reached. "
+                "All other features (parsing, charts, export) continue to work normally."
+            )
+            if st.button("🔄 Retry Connection", use_container_width=True):
+                st.session_state.llm_disabled = False
+                st.session_state.llm_disable_reason = ""
+                st.rerun()
+        elif not report.raw_text:
+            st.info("No text was extracted from this PDF to ask questions about.")
+        else:
+            # Initialize chat history in session state
+            if "chat_history" not in st.session_state:
+                st.session_state.chat_history = []
+
+            # Display existing conversation
+            for turn in st.session_state.chat_history:
+                with st.chat_message("user"):
+                    st.write(turn["question"])
+                with st.chat_message("assistant"):
+                    st.write(turn["answer"])
+
+            # Input area
+            user_q = st.chat_input(
+                "e.g., What was the overall actual progress? What milestones are at risk?"
+            )
+            if user_q:
+                with st.chat_message("user"):
+                    st.write(user_q)
+
+                with st.spinner("Thinking..."):
+                    answer = llm_chat.ask_llm(
+                        pdf_text=report.raw_text,
+                        user_question=user_q,
+                        chat_history=st.session_state.chat_history,
+                    )
+
+                # Detect quota exhaustion and disable chat gracefully
+                if answer.startswith(llm_chat.QUOTA_EXCEEDED_PREFIX):
+                    reason = answer.replace(llm_chat.QUOTA_EXCEEDED_PREFIX, "").strip()
+                    st.session_state.llm_disabled = True
+                    st.session_state.llm_disable_reason = reason
+                    st.rerun()
+
+                with st.chat_message("assistant"):
+                    st.write(answer)
+
+                st.session_state.chat_history.append(
+                    {"question": user_q, "answer": answer}
+                )
+                st.rerun()
+
+            st.divider()
+            c1, c2, c3 = st.columns([1, 2, 3])
+            with c1:
+                if st.button("🗑️ Clear Chat", use_container_width=True):
+                    st.session_state.chat_history = []
+                    st.rerun()
+            with c3:
+                st.caption(
+                    "Powered by Gemini / Groq. Answers are based solely on the uploaded PDF."
+                )
+
+    # ---------- TAB 6: Download ----------
+    with tabs[5]:
         st.subheader("Download Extracted Report")
         st.markdown("Generate a structured report from the extracted data.")
 
